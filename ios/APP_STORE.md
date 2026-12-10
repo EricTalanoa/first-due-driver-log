@@ -16,7 +16,7 @@ Copy these into App Store Connect. Links: support https://first-due-driver-log-e
 | Distribution | Unlisted (request at developer.apple.com/contact/request/unlisted-app once the app is approved, or before submitting) |
 
 ## Promotional text (170 max)
-Log your day in a few taps and keep a DOT-style duty chart ready for any inspection. Local days fill themselves in; LD days build step by step.
+Log your day in a few taps and keep a signed DOT-style duty log and short-haul time record. Local days fill themselves in; LD days build step by step.
 
 ## Description
 Driver Log is the duty log for First Due Movers drivers.
@@ -29,7 +29,8 @@ LONG DISTANCE
 • Tap what you're doing as you go: Clock in, Start driving, Fuel stop, Lunch, Start unload, Switch drivers, Clock out.
 • Each step asks for the time and place; miles are estimated from the places.
 • Hours-of-service clocks show what's left of your 11 hours driving, 14-hour window, 30-minute break and 70-hour week.
-• Pulled over? Inspection view shows today and the previous 7 days with your details.
+• Pulled over? Inspection view shows today and the previous 7 days with your details and daily signatures.
+• Sign each day when it's done; the app tells you if a day is short-haul or needs a full log, and warns you before you reach 8 log days in 30.
 
 HISTORY
 • Every day by month, with LD trips outlined in red.
