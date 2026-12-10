@@ -70,8 +70,7 @@ struct LdScreen: View {
                             .tutorialAnchor("ldInspect")
                         Button { sheet = .timeline(today, ld: true) } label: { Label("Fill in or fix a day", systemImage: "list.clipboard") }
                             .font(.subheadline.weight(.semibold)).foregroundStyle(Brand.darkRed)
-                        Button { sheet = .ld } label: { Label("Estimate an LD day", systemImage: "function") }
-                            .font(.subheadline.weight(.semibold)).foregroundStyle(Brand.darkRed)
+                        LogDayCount(entries: all, day: today)
                         Divider()
                         Button(role: .destructive) { confirmClear = true } label: { Label("Clear day", systemImage: "trash") }
                             .font(.subheadline.weight(.semibold))
@@ -339,6 +338,7 @@ struct StepSheet: View {
     @State private var miles = ""
     @State private var error = ""
     @State private var ready = false
+    @State private var shipping = Shipping()
 
     var body: some View {
         let active = model.active
@@ -359,6 +359,20 @@ struct StepSheet: View {
                         TextField(estimate.map { "Leave blank to use \(milesText($0)) mi" } ?? (place.isEmpty ? "Estimated once you pick where you stopped" : "City not recognized: enter miles"), text: $miles)
                             .keyboardType(.decimalPad)
                             .field("Miles for this drive\(estimate.map { " · estimate \(milesText($0))" } ?? "")")
+                    }
+                    if step == .act(.pretrip) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text("Shipping details for the log").font(.subheadline.weight(.bold))
+                            TextField("Bill of lading or job number", text: $shipping.document).field("Bill of lading or job number")
+                                .accessibilityIdentifier("ship-document")
+                            TextField("Customer", text: $shipping.shipper).field("Shipper (customer)")
+                                .accessibilityIdentifier("ship-shipper")
+                            TextField("Household goods", text: $shipping.commodity).field("Commodity")
+                                .accessibilityIdentifier("ship-commodity")
+                            Text("A log needs the shipping document number, or the shipper and what you're hauling.").font(.footnote).foregroundStyle(Brand.muted)
+                        }
+                        .padding(14)
+                        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Brand.paperLine))
                     }
                     if step == .act(.riding) { Note(text: "Riding in the passenger seat while your co-driver drives is logged as On duty.") }
                     if step == .act(.fuel) { Note(text: "Fueling is On duty under DOT rules. Use Quick break for a stop where you are off work.") }
@@ -381,6 +395,7 @@ struct StepSheet: View {
             ready = true
             // Preselect the first real suggestion (the hotel slot is blank when last night wasn't one).
             if let a = model.active { place = a.status == .driving ? "" : a.from } else { place = suggestions().first { !$0.isEmpty } ?? "" }
+            if step == .act(.pretrip) { shipping = model.lastShipping(before: Date()) }
         }
     }
 
@@ -416,7 +431,7 @@ struct StepSheet: View {
             error = "We couldn’t estimate this drive from its places. Enter the miles."; return
         }
         do {
-            try await model.take(step, at: at, place: trimmed, miles: typed)
+            try await model.take(step, at: at, place: trimmed, miles: typed, shipping: step == .act(.pretrip) ? shipping : nil)
             dismiss()
         } catch {
             self.error = error.localizedDescription
@@ -582,6 +597,85 @@ struct TimelineEditor: View {
     }
 }
 
+// MARK: Short-haul, log days and the 8-in-30 count
+
+/// How many of the last 30 days needed a full log, against the 8 allowed without an ELD.
+struct LogDayCount: View {
+    @EnvironmentObject var model: AppModel
+    let entries: [Entry]
+    let day: String
+
+    var body: some View {
+        let n = logDaysIn30(entries, day: day, clock: model.clock, now: model.now).count
+        let max = ShortHaul.logDaysPer30
+        Text("\(n) of \(max) log days used in the last 30. \(n > max ? "Log days past 8 need a registered ELD." : "Local days within 150 air-miles that end back at Preston don't count.")")
+            .font(.footnote.weight(n >= ShortHaul.warnFrom ? .semibold : .regular))
+            .foregroundStyle(n > max ? Brand.red : n >= ShortHaul.warnFrom ? Brand.warn : Brand.muted)
+            .accessibilityIdentifier("log-day-count")
+    }
+}
+
+/// A short-haul day in the inspection view: the time record the rules ask for, instead of an estimated chart.
+struct TimeRecordView: View {
+    @EnvironmentObject var model: AppModel
+    let kind: DayKind
+    let day: String
+
+    var body: some View {
+        let clock = model.clock
+        func when(_ t: Date?) -> String {
+            guard let t else { return "–" }
+            let k = clock.dayKey(t)
+            return clock.time(t) + (k < day ? " (day before)" : k > day ? " (next day)" : "")
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text("Short-haul day · time record").font(.subheadline.weight(.bold)) 
+            HStack(alignment: .top, spacing: 20) {
+                item("Reported for duty", when(kind.reported))
+                item("Released from duty", when(kind.released))
+                item("Total on duty", duration(kind.onDuty))
+            }
+            Text("49 CFR 395.1(e). Within 150 air-miles of Preston and released there within the short-haul hours, so no log is required for this day.")
+                .font(.footnote).foregroundStyle(Brand.muted)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Brand.paperLine))
+    }
+
+    private func item(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(label).font(.caption).foregroundStyle(Brand.muted)
+            Text(value).font(.subheadline.weight(.bold)).foregroundStyle(Brand.ink)
+        }
+    }
+}
+
+/// Under the day's chart on Today: short-haul (a time record is enough) or a day that needs a full log, and why.
+struct DayKindNote: View {
+    @EnvironmentObject var model: AppModel
+    let kind: DayKind
+
+    var body: some View {
+        switch kind.kind {
+        case .none:
+            EmptyView()
+        case .shortHaul:
+            Text("Short-haul day · time record. Reported \(kind.reported.map(model.clock.time) ?? "–"), released \(kind.released.map(model.clock.time) ?? "–"), \(duration(kind.onDuty)) on duty. No log is required for this day; drive times on the chart may be estimates.")
+                .font(.footnote).foregroundStyle(Color(red: 0.18, green: 0.35, blue: 0.25))
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color(red: 0.93, green: 0.96, blue: 0.94), in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("day-kind")
+        case .log:
+            Text("Log day: \(kind.reasons.joined(separator: "; ")). This day needs a full log with real times.")
+                .font(.footnote).foregroundStyle(Brand.warn)
+                .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Brand.warnBackground, in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityIdentifier("day-kind")
+        }
+    }
+}
+
 // MARK: Inspection view
 
 /// Today and the previous 7 days, the way an officer asks to see them, with the header details.
@@ -594,6 +688,8 @@ struct InspectionView: View {
         let all = model.log.all
         let clock = model.clock
         let c = HosClocks(entries: all, now: model.now)
+        let sh = shifts(all, now: model.now)
+        let logDays = logDaysIn30(all, day: model.today, clock: clock, now: model.now).count
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
@@ -604,21 +700,33 @@ struct InspectionView: View {
                         detail("Main office & home terminal", Profile.officeAddress)
                         detail("24-hour period starts", "Midnight, \(p.zone.replacingOccurrences(of: "_", with: " "))")
                         detail("On duty, last 8 days", "\(duration(70 * 3600 - c.cycle)) of 70h")
+                        detail("Log days, last 30", "\(logDays) of \(ShortHaul.logDaysPer30)\(logDays > ShortHaul.logDaysPer30 ? " · ELD required" : "")")
                     }
                     ForEach(0..<8, id: \.self) { back in
                         let d = Clock.shift(model.today, by: -back)
                         let (s, e) = clock.bounds(d)
                         let miles = all.filter { $0.status == .driving && $0.start >= s && $0.start < e }.reduce(0) { $0 + ($1.miles ?? 0) }
-                        let any = all.contains { $0.start < e && ($0.end ?? model.now) > s }
+                        let touching = all.filter { $0.start < e && ($0.end ?? model.now) > s }
+                        let k = classifyDay(all, day: d, clock: clock, now: model.now, shifts: sh)
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(Clock.label(d, "EEEE, MMMM d, yyyy")).font(.headline)
                                 Spacer()
-                                Text(any ? "\(milesText(miles)) mi driving" : "Off duty all day").font(.footnote).foregroundStyle(Brand.muted)
+                                Text(touching.isEmpty ? "Off duty all day" : "\(milesText(miles)) mi driving").font(.footnote).foregroundStyle(Brand.muted)
                             }
-                            HosChartView(entries: all, day: d)
+                            if k.kind == .shortHaul {
+                                TimeRecordView(kind: k, day: d)
+                            } else {
+                                HosChartView(entries: all, day: d)
+                                if k.kind == .log {
+                                    Text("Log day: \(k.reasons.joined(separator: "; ")).").font(.footnote).foregroundStyle(Brand.muted)
+                                    let unique = shippingLines(touching)
+                                    Text(unique.isEmpty ? "Shipping document: not entered" : "Shipping: \(unique.joined(separator: " | "))").font(.footnote).foregroundStyle(Brand.muted)
+                                }
+                            }
                         }
                         .padding(.top, 8)
+                        .accessibilityIdentifier("inspect-day-\(k.kind.rawValue)")
                     }
                     Text("I certify these entries are true and correct. Driver’s signature: ____________________").font(.footnote).foregroundStyle(Brand.muted)
                 }
@@ -628,6 +736,20 @@ struct InspectionView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { dismiss() } } }
         }
+    }
+
+    /// Each different set of shipping details on the day's entries, as one line.
+    private func shippingLines(_ entries: [Entry]) -> [String] {
+        var out: [String] = []
+        for e in entries {
+            var parts: [String] = []
+            if let d = e.document { parts.append("B/L or job \(d)") }
+            if let s = e.shipper { parts.append(s) }
+            if let c = e.commodity { parts.append(c) }
+            let line = parts.joined(separator: " · ")
+            if !line.isEmpty && !out.contains(line) { out.append(line) }
+        }
+        return out
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

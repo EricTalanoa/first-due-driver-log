@@ -170,6 +170,7 @@ struct DailyLog: View {
             Divider()
             HosChartView(entries: model.log.all, day: day) { e in if e.id != model.active?.id { sheet = .edit(e) } }
                 .tutorialAnchor("todayChart")
+            DayKindNote(kind: classifyDay(model.log.all, day: day, clock: model.clock, now: model.now))
             Divider()
             HStack {
                 Text("Duty periods & trips").font(.headline).foregroundStyle(Brand.ink)
