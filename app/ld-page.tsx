@@ -5,6 +5,7 @@ import { HosChart } from './hos-chart';
 import { cityNames } from '../lib/simple-day';
 import { bounds, dayKey, epoch, OFFICE_ADDRESS, type Entry, type Log } from '../lib/log';
 import { classifyDay, logDaysIn30, shifts, SHORT_HAUL } from '../lib/compliance';
+import { signatureState, CERTIFY_TEXT, type Certification, type SignatureState } from '../lib/signature';
 import { activities, activityOf, nextSteps, estimateMiles, hosClocks, toEntries, toSteps, stepTime, stepAt, hhmm, PRESTON, LD_MARK, type Activity, type Step } from '../lib/hos';
 
 type Act = Activity | 'clockout';
@@ -81,18 +82,18 @@ function StepDialog({ act, current, active, zone, suggestions, shipping, busy, n
   </form></Modal>;
 }
 
-function Clocks({ entries, now, onClock }: { entries: Entry[]; now: number; onClock: boolean }) {
-  const c = hosClocks(entries, now);
+function Clocks({ entries, now, onClock, cycle }: { entries: Entry[]; now: number; onClock: boolean; cycle: '70/8' | '60/7' }) {
+  const c = hosClocks(entries, now, cycle);
   const tile = (label: string, left: number, of: string, idle?: string) => <div className={left < 0 ? 'over' : left < H ? 'warn' : ''}><span>{label}</span><strong>{idle ?? (left < 0 ? `Over ${hm(left)}` : hm(left))}</strong><small>{of}</small></div>;
   return <div className="hos-clocks" aria-label="Hours of service">
     {tile('Driving left', c.drive, 'of 11 hours', c.shiftStart === null ? '11h 00m' : undefined)}
     {tile('Work window left', c.window, 'of 14 hours', c.shiftStart === null ? '14h 00m' : undefined)}
     {tile('Break due in', c.breakDue, '30 min after 8 h driving', !onClock && c.shiftStart === null ? '8h 00m' : undefined)}
-    {tile('Week left', c.cycle, 'of 70 hours in 8 days')}
+    {tile('Week left', c.cycle, cycle === '60/7' ? 'of 60 hours in 7 days' : 'of 70 hours in 8 days')}
   </div>;
 }
 
-export function LdPage({ log, now, busy, loaded, onStep, onEdit, onFill, onClear }: { onClear: (day: string) => Promise<void>; log: Log; now: number; busy: boolean; loaded: boolean; onStep: (act: Act, at: number, place: string, miles: number | null, ship?: Shipping) => Promise<void>; onEdit: (e: Entry) => void; onFill: (day: string) => void }) {
+export function LdPage({ log, now, busy, loaded, certs, onSign, onStep, onEdit, onFill, onClear }: { certs: Certification[] | null; onSign: (day: string) => void; onClear: (day: string) => Promise<void>; log: Log; now: number; busy: boolean; loaded: boolean; onStep: (act: Act, at: number, place: string, miles: number | null, ship?: Shipping) => Promise<void>; onEdit: (e: Entry) => void; onFill: (day: string) => void }) {
   const zone = log.profile.zone, active = log.active;
   const today = dayKey(now, zone), [t0] = bounds(today, zone);
   const all = [...log.entries, ...(active ? [active] : [])];
@@ -110,8 +111,9 @@ export function LdPage({ log, now, busy, loaded, onStep, onEdit, onFill, onClear
       <p className="subtle">{active ? `Since ${clock(active.start)}${active.from ? ` · ${shortPlace(active.from)}` : ''}` : 'Nothing logged yet today. Tap Clock in when you start your day.'}</p></div>
       <span className={`status-pill s${active ? ['Off duty', 'Sleeper berth', 'Driving', 'On duty'].indexOf(active.status) : 0}`}>{active?.status ?? 'Off duty'}</span></div>
     <div className="step-buttons">{steps.map((s, i) => <button key={s} className={i === 0 && current !== 'drive' && current !== 'riding' ? 'primary' : 'secondary'} disabled={!loaded || busy} onClick={() => setStep(s)}>{stepLabel(s, current)}</button>)}</div>
-    {(active || all.some(e => e.start >= t0)) && <Clocks entries={all} now={now} onClock={!!active && active.status !== 'Off duty'} />}
+    {(active || all.some(e => e.start >= t0)) && <Clocks entries={all} now={now} onClock={!!active && active.status !== 'Off duty'} cycle={log.profile.cycle ?? '70/8'} />}
     <HosChart entries={all} day={today} zone={zone} now={now} onPick={e => e.id !== active?.id && onEdit(e)} />
+    {certs && <SignatureBar state={signatureState(certs, log.entries, active, today, zone)} zone={zone} onSign={() => onSign(today)} />}
     <div className="ld-actions">
       <button className="secondary" disabled={!loaded} onClick={() => setInspect(true)}><ShieldCheck size={18} /> Inspection view</button>
       <button className="text-button" disabled={!loaded} onClick={() => onFill(today)}><ClipboardList size={16} /> Fill in or fix a day</button>
@@ -122,8 +124,30 @@ export function LdPage({ log, now, busy, loaded, onStep, onEdit, onFill, onClear
       <div className="modal-actions"><button className="secondary" onClick={() => setClearing(false)}>Keep entries</button><button className="danger" disabled={busy} onClick={async () => { try { await onClear(today); setClearing(false); } catch { /* the page shows the error */ } }}>Clear day</button></div></Modal>}
     <datalist id="city-list">{cityNames.map(c => <option key={c} value={c} />)}</datalist>
     {step && <StepDialog act={step} current={current} active={active} zone={zone} suggestions={suggestions} shipping={lastShipping(log.entries, now)} busy={busy} now={now} onClose={() => !busy && setStep(null)} onSave={async (at, place, miles, ship) => { await onStep(step, at, place, miles, ship); setStep(null); }} />}
-    {inspect && <InspectionView log={log} now={now} onClose={() => setInspect(false)} />}
+    {inspect && <InspectionView log={log} now={now} certs={certs} onClose={() => setInspect(false)} />}
   </section>;
+}
+
+const signedAt = (t: number, zone: string) => new Intl.DateTimeFormat('en-US', { timeZone: zone, month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(t);
+
+/** A day's signature under its chart: signed, not yet, or changed since, with the button to sign. */
+export function SignatureBar({ state, zone, onSign }: { state: SignatureState; zone: string; onSign: () => void }) {
+  if (state.state === 'none' || state.state === 'open') return null;
+  return <div className={`signature-bar ${state.state}`} data-testid="signature-bar">
+    {state.state === 'signed' ? <span><ShieldCheck size={16} /> <strong>Signed</strong> by {state.latest.driverName} · {signedAt(state.latest.signedAt, zone)}{state.latest.vehicle ? ` · Truck ${state.latest.vehicle}` : ''}</span>
+      : state.state === 'changed' ? <span><strong>Changed after signing.</strong> Signed {signedAt(state.latest.signedAt, zone)}, then edited. Sign again and say what changed.</span>
+      : <span><strong>Not signed yet.</strong> Sign each day once it's finished.</span>}
+    {state.state !== 'signed' && <button className="secondary no-print" onClick={onSign}><Pencil size={16} /> {state.state === 'changed' ? 'Sign again' : 'Sign this day'}</button>}
+  </div>;
+}
+
+/** The signature line for a day in the inspection view. */
+function SignatureLine({ state, zone }: { state: SignatureState; zone: string }) {
+  if (state.state === 'none') return null;
+  const text = state.state === 'signed' ? `Signed electronically by ${state.latest.driverName}, ${signedAt(state.latest.signedAt, zone)}${state.latest.vehicle ? ` · Truck ${state.latest.vehicle}` : ''}${state.latest.reason ? ` · Re-signed: ${state.latest.reason}` : ''}`
+    : state.state === 'changed' ? `Changed after the driver signed it (${signedAt(state.latest.signedAt, zone)}); not signed again yet`
+    : state.state === 'open' ? 'In progress' : 'Not signed';
+  return <p className={`signature-line ${state.state}`}>{text}</p>;
 }
 
 /** How many of the last 30 days needed a full log, against the 8 allowed without an ELD. */
@@ -135,18 +159,18 @@ export function LogDayCount({ entries, day, zone, now }: { entries: Entry[]; day
 }
 
 /** Today and the previous 7 days, the way an officer asks to see them, with the header details. */
-export function InspectionView({ log, now, onClose }: { log: Log; now: number; onClose: () => void }) {
+export function InspectionView({ log, now, certs, onClose }: { log: Log; now: number; certs: Certification[] | null; onClose: () => void }) {
   const zone = log.profile.zone, p = log.profile;
   const all = [...log.entries, ...(log.active ? [log.active] : [])];
   const today = dayKey(now, zone);
   const days = Array.from({ length: 8 }, (_, i) => shiftDay(today, -i));
-  const c = hosClocks(all, now), sh = shifts(all, now), logDays = logDaysIn30(all, today, zone, now).length;
+  const cycle = p.cycle ?? '70/8', c = hosClocks(all, now, cycle), sh = shifts(all, now), logDays = logDaysIn30(all, today, zone, now).length;
   const clock = (t: number, d: string) => new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' }).format(t) + (dayKey(t, zone) < d ? ' (day before)' : dayKey(t, zone) > d ? ' (next day)' : '');
   return <Modal title="Record of duty status" onClose={onClose} wide><div className="inspection">
     <dl className="inspect-head">
       <div><dt>Driver</dt><dd>{p.name || 'Not set'}</dd></div><div><dt>Carrier</dt><dd>{p.carrier}</dd></div>
       <div><dt>Truck</dt><dd>{p.vehicle || 'Not set'}</dd></div><div><dt>Main office & home terminal</dt><dd>{OFFICE_ADDRESS}</dd></div>
-      <div><dt>24-hour period starts</dt><dd>Midnight, {zone.replaceAll('_', ' ')}</dd></div><div><dt>On duty, last 8 days</dt><dd>{hm(70 * H - c.cycle)} of 70h</dd></div><div><dt>Log days, last 30</dt><dd>{logDays} of {SHORT_HAUL.logDaysPer30}{logDays > SHORT_HAUL.logDaysPer30 ? ' · ELD required' : ''}</dd></div>
+      <div><dt>24-hour period starts</dt><dd>Midnight, {zone.replaceAll('_', ' ')}</dd></div><div><dt>On duty, last {cycle === '60/7' ? 7 : 8} days</dt><dd>{hm((cycle === '60/7' ? 60 : 70) * H - c.cycle)} of {cycle === '60/7' ? 60 : 70}h</dd></div><div><dt>Log days, last 30</dt><dd>{logDays} of {SHORT_HAUL.logDaysPer30}{logDays > SHORT_HAUL.logDaysPer30 ? ' · ELD required' : ''}</dd></div>
     </dl>
     <div className="modal-actions no-print"><button className="secondary" onClick={() => window.print()}><Printer size={18} /> Print / PDF</button></div>
     {days.map(d => {
@@ -164,9 +188,11 @@ export function InspectionView({ log, now, onClose }: { log: Log; now: number; o
           <HosChart entries={all} day={d} zone={zone} now={now} />
           {k.kind === 'log' && <p className="log-reason">Log day: {k.reasons.join('; ')}.</p>}
           {k.kind === 'log' && <p className="shipping-line">{ship.length ? `Shipping: ${ship.join(' | ')}` : 'Shipping document: not entered'}</p>}
-        </>}</div>;
+        </>}
+        {certs && <SignatureLine state={signatureState(certs, log.entries, log.active, d, zone)} zone={zone} />}</div>;
     })}
-    <p className="signature">I certify these entries are true and correct. Driver’s signature: ____________________________</p>
+    {certs ? <p className="signature subtle">Days marked Signed were certified electronically by the driver: “{CERTIFY_TEXT}”</p>
+      : <p className="signature">{CERTIFY_TEXT} Driver’s signature: ____________________________</p>}
   </div></Modal>;
 }
 
