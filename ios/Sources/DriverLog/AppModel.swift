@@ -25,6 +25,8 @@ final class AppModel: ObservableObject {
     @Published var tutorialTip: TutorialTip?
     /// The 8-log-days-in-30 warning, shown after a day that needed a full log.
     @Published var eld: EldWarning?
+    /// The daily signatures; nil when the database doesn't have them yet (signing is then hidden).
+    @Published private(set) var certs: [Certification]?
     private var tutorialChecked = false
 
     let backend: Backend
@@ -65,6 +67,7 @@ final class AppModel: ObservableObject {
         do {
             let next = try await backend.load()
             log = next
+            certs = try? await backend.loadCertifications()
             loaded = true
             if day.isEmpty { day = clock.dayKey(Date()) }
             await offerTutorial()
@@ -198,6 +201,33 @@ final class AppModel: ObservableObject {
         day = clock.dayKey(at)
         if step == .clockOut { checkEld(clock.dayKey(at)) }
         return ended?.status == .driving && ended?.miles == nil ? ended : nil
+    }
+
+    // MARK: Daily signature
+
+    func signature(on day: String) -> SignatureState? {
+        certs.map { signatureState($0, entries: log.entries, active: log.active, day: day, clock: clock) }
+    }
+
+    /// Signs a day with the certification, the driver's name and that day's truck. `reason` when it changed after signing.
+    func sign(day: String, name: String, vehicle: String, reason: String?) async throws {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { throw LogError("Enter your full name to sign.") }
+        if case .changed? = signature(on: day), (reason ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
+            throw LogError("Say what changed since you signed.")
+        }
+        guard !busy else { throw LogError("Please wait for the current save.") }
+        busy = true
+        defer { busy = false }
+        do {
+            let c = try await backend.sign(day: day, driverName: n, vehicle: vehicle.trimmingCharacters(in: .whitespaces),
+                                           fingerprint: fingerprint(log.entries, day: day, clock: clock), reason: reason?.trimmingCharacters(in: .whitespaces))
+            certs = (certs ?? []) + [c]
+            show("Signed \(Clock.label(day, "EEE, MMM d"))")
+        } catch {
+            if !isCancellation(error) { self.error = error.localizedDescription }
+            throw error
+        }
     }
 
     // MARK: Short-haul and the 8-in-30 limit

@@ -81,6 +81,11 @@ public struct Profile: Codable, Equatable, Sendable {
     public var vehicle: String
     public var coDriver: String
     public var zone: String
+    /// The weekly limit: "70/8" (trucks run every day, the default) or "60/7". Nil when the database doesn't have it yet.
+    public var cycle: String?
+
+    /// 60 hours in 7 days instead of 70 in 8.
+    public var sixtySeven: Bool { cycle == "60/7" }
 
     /// First Due's office, the main office and home terminal on every log. Not editable.
     public static let officeAddress = "8126 304th Ave SE, Preston, WA 98050"
@@ -95,7 +100,7 @@ public struct Profile: Codable, Equatable, Sendable {
     }
 
     public init(name: String = "", carrier: String = "First Due Movers", terminal: String = "", office: String = "", vehicle: String = "",
-                coDriver: String = "", zone: String = "America/Los_Angeles") {
+                coDriver: String = "", zone: String = "America/Los_Angeles", cycle: String? = nil) {
         self.name = name
         self.carrier = carrier
         self.terminal = terminal
@@ -103,6 +108,7 @@ public struct Profile: Codable, Equatable, Sendable {
         self.vehicle = vehicle
         self.coDriver = coDriver
         self.zone = zone
+        self.cycle = cycle
     }
 
     public var timeZone: TimeZone { TimeZone(identifier: zone) ?? TimeZone(identifier: "America/Los_Angeles")! }

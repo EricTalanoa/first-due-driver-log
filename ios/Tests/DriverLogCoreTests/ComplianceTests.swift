@@ -94,3 +94,57 @@ final class ComplianceTests: XCTestCase {
         XCTAssertEqual(eldWarning(9)?.title, "An ELD is needed")
     }
 }
+
+/// Daily signature and the weekly limit. Same numbers as tests/unit/signature.test.ts.
+final class SignatureTests: XCTestCase {
+    let clock = Clock(zone: TimeZone(identifier: "America/Los_Angeles")!)
+    let d = "2026-12-01"
+    func at(_ t: String, _ day: String? = nil) -> Date { try! clock.date(day: day ?? d, time: t) }
+    var day: [Entry] {
+        [Entry(id: "a", status: .onDuty, start: at("07:00"), end: at("09:00"), from: "Preston", note: "Loading"),
+         Entry(id: "b", status: .driving, start: at("09:00"), end: at("11:00"), from: "Preston", to: "Seattle", miles: 30.04, note: "Loading")]
+    }
+    func cert(_ fp: String, _ t: String = "17:00") -> Certification {
+        Certification(day: d, signedAt: at(t), driverName: "Sam", vehicle: "12", fingerprint: fp, reason: nil)
+    }
+
+    func testFnvMatchesWebsite() {
+        XCTAssertEqual(fnv64(""), "cbf29ce484222325")
+        XCTAssertEqual(fnv64("a"), "af63dc4c8601ec8c")
+        XCTAssertEqual(fnv64("foobar"), "85944171f73967e8")
+        XCTAssertEqual(fingerprint(day, day: d, clock: clock), "09e579270780614b")
+    }
+
+    func testFingerprintFollowsWhatTheLogShows() {
+        let fp = fingerprint(day, day: d, clock: clock)
+        XCTAssertEqual(fingerprint(day.reversed(), day: d, clock: clock), fp)
+        var b = day[1]; b.miles = 30.0
+        XCTAssertEqual(fingerprint([day[0], b], day: d, clock: clock), fp)
+        b.miles = 31
+        XCTAssertNotEqual(fingerprint([day[0], b], day: d, clock: clock), fp)
+        var c = day[1]; c.document = "BL-1"
+        XCTAssertNotEqual(fingerprint([day[0], c], day: d, clock: clock), fp)
+    }
+
+    func testStates() {
+        let fp = fingerprint(day, day: d, clock: clock)
+        XCTAssertEqual(signatureState([], entries: [], active: nil, day: d, clock: clock), .none)
+        XCTAssertEqual(signatureState([], entries: day, active: nil, day: d, clock: clock), .unsigned)
+        XCTAssertEqual(signatureState([cert(fp)], entries: day, active: nil, day: d, clock: clock), .signed(cert(fp)))
+        var edited = day; edited[1].miles = 40
+        XCTAssertEqual(signatureState([cert(fp)], entries: edited, active: nil, day: d, clock: clock), .changed(cert(fp)))
+        var again = cert(fingerprint(edited, day: d, clock: clock), "18:00"); again.reason = "Odometer miles"
+        XCTAssertEqual(signatureState([again, cert(fp)], entries: edited, active: nil, day: d, clock: clock), .signed(again))
+        let open = Entry(status: .onDuty, start: at("12:00"))
+        XCTAssertEqual(signatureState([], entries: day, active: open, day: d, clock: clock), .open)
+        XCTAssertEqual(signatureState([], entries: day, active: open, day: "2026-11-30", clock: clock), .none)
+    }
+
+    func testWeeklyLimit() {
+        let days = ["2026-11-24", "2026-11-25", "2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29", "2026-11-30"]
+        let es = days.enumerated().map { i, day in Entry(id: "w\(i)", status: .onDuty, start: at("06:00", day), end: at("15:00", day)) }
+        let now = at("16:00", "2026-11-30")
+        XCTAssertEqual(HosClocks(entries: es, now: now).cycle / 3600, 7)
+        XCTAssertEqual(HosClocks(entries: es, now: now, sixtySeven: true).cycle / 3600, -3)
+    }
+}

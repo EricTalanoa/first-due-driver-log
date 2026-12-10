@@ -4,7 +4,7 @@ import SwiftUI
 
 /// Sheets the Today, LD and History screens can open.
 enum Sheet: Identifiable {
-    case simple, ld, edit(Entry), settings, timeline(String, ld: Bool), inspect, step(Step)
+    case simple, ld, edit(Entry), settings, timeline(String, ld: Bool), inspect, step(Step), sign(String)
     var id: String {
         switch self {
         case .simple: return "simple"
@@ -14,6 +14,7 @@ enum Sheet: Identifiable {
         case .timeline(let d, let ld): return "timeline-\(d)-\(ld)"
         case .inspect: return "inspect"
         case .step(let s): return "step-\(s)"
+        case .sign(let d): return "sign-\(d)"
         }
     }
 
@@ -28,6 +29,7 @@ enum Sheet: Identifiable {
         case .timeline(let d, let ld): TimelineEditor(day: d, ld: ld)
         case .inspect: InspectionView()
         case .step(let s): StepSheet(step: s)
+        case .sign(let d): SignSheet(day: d)
         }
     }
 }
@@ -171,6 +173,7 @@ struct DailyLog: View {
             HosChartView(entries: model.log.all, day: day) { e in if e.id != model.active?.id { sheet = .edit(e) } }
                 .tutorialAnchor("todayChart")
             DayKindNote(kind: classifyDay(model.log.all, day: day, clock: model.clock, now: model.now))
+            if let state = model.signature(on: day) { SignatureBar(state: state) { sheet = .sign(day) } }
             Divider()
             HStack {
                 Text("Duty periods & trips").font(.headline).foregroundStyle(Brand.ink)
