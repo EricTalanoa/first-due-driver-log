@@ -1,9 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { Plus, Printer, ShieldCheck, Pencil, Trash2, Calculator, ClipboardList } from 'lucide-react';
+import { Plus, Printer, ShieldCheck, Pencil, Trash2, ClipboardList } from 'lucide-react';
 import { Modal, Field } from './ui';
 import { HosChart } from './hos-chart';
 import { cityNames } from '../lib/simple-day';
 import { bounds, dayKey, epoch, OFFICE_ADDRESS, type Entry, type Log } from '../lib/log';
+import { classifyDay, logDaysIn30, shifts, SHORT_HAUL } from '../lib/compliance';
 import { activities, activityOf, nextSteps, estimateMiles, hosClocks, toEntries, toSteps, stepTime, stepAt, hhmm, PRESTON, LD_MARK, type Activity, type Step } from '../lib/hos';
 
 type Act = Activity | 'clockout';
@@ -29,6 +30,14 @@ function lastPlace(entries: Entry[], before: number) {
   return prev ? (prev.to || prev.from).trim() : '';
 }
 
+/** Shipping details for the log (49 CFR 395.8(d)): bill of lading or job number, or shipper and commodity. */
+export type Shipping = { document: string; shipper: string; commodity: string };
+/** The shipping details from the last LD clock-in in the past few days, so a trip's later mornings start filled in. */
+function lastShipping(entries: Entry[], before: number): Shipping {
+  const prev = entries.filter(e => e.start < before && e.start > before - 4 * 24 * H && e.note.includes(LD_MARK) && (e.document || e.shipper || e.commodity)).sort((a, b) => b.start - a.start)[0];
+  return { document: prev?.document ?? '', shipper: prev?.shipper ?? '', commodity: prev?.commodity ?? 'Household goods' };
+}
+
 /** The suggested places, then Other with a box for any city or address. */
 function PlaceInput({ value, onChange, suggestions, label }: { value: string; onChange: (p: string) => void; suggestions: string[]; label: string }) {
   const chips = [...new Set(suggestions.filter(Boolean))].slice(0, 5);
@@ -42,11 +51,11 @@ function PlaceInput({ value, onChange, suggestions, label }: { value: string; on
   </div>;
 }
 
-function StepDialog({ act, current, active, zone, suggestions, busy, now: shown, onClose, onSave }: { now: number; act: Act; current: Activity | null; active: Entry | null; zone: string; suggestions: string[]; busy: boolean; onClose: () => void; onSave: (at: number, place: string, miles: number | null) => Promise<void> }) {
+function StepDialog({ act, current, active, zone, suggestions, shipping, busy, now: shown, onClose, onSave }: { now: number; act: Act; current: Activity | null; active: Entry | null; zone: string; suggestions: string[]; shipping: Shipping; busy: boolean; onClose: () => void; onSave: (at: number, place: string, miles: number | null, ship?: Shipping) => Promise<void> }) {
   const ending = active?.status === 'Driving';
   const [time, setTime] = useState(hhmm(shown, zone));
   const [place, setPlace] = useState(ending || !active ? (active ? '' : suggestions[0] ?? '') : active.from);
-  const [miles, setMiles] = useState(''), [error, setError] = useState('');
+  const [miles, setMiles] = useState(''), [error, setError] = useState(''), [ship, setShip] = useState(shipping);
   const estimate = ending ? estimateMiles(active!.from, place) : null;
   async function submit(e: FormEvent) {
     e.preventDefault(); setError('');
@@ -54,13 +63,17 @@ function StepDialog({ act, current, active, zone, suggestions, busy, now: shown,
     try {
       const at = stepAt(time, zone, now, active?.start);
       if (!place.trim()) throw new Error('Enter where you are. The log needs the city at every change.');
-      await onSave(at, place.trim(), miles === '' ? null : Number(miles));
+      await onSave(at, place.trim(), miles === '' ? null : Number(miles), act === 'pretrip' ? { document: ship.document.trim(), shipper: ship.shipper.trim(), commodity: ship.commodity.trim() } : undefined);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not save.'); }
   }
   return <Modal title={stepLabel(act, current)} onClose={onClose}><form onSubmit={submit} className="simple-day">
     <Field label="Time"><input type="time" required value={time} onChange={e => setTime(e.target.value)} /></Field>
     <PlaceInput label={act === 'clockout' ? 'Where you finished' : act === 'pretrip' ? 'Starting from' : ending ? 'Where you stopped' : 'Where you are'} value={place} onChange={setPlace} suggestions={suggestions} />
     {ending && <Field label={`Miles for this drive${estimate !== null ? ` · estimate ${estimate.toFixed(1)}` : ''}`}><input type="number" inputMode="decimal" min="0" max="100000" step="0.1" placeholder={estimate !== null ? 'Leave blank to use the estimate' : !place ? 'Estimated once you pick where you stopped' : 'City not recognized: enter miles'} value={miles} onChange={e => setMiles(e.target.value)} /></Field>}
+    {act === 'pretrip' && <fieldset className="shipping"><legend>Shipping details <small>(for the log)</small></legend>
+      <Field label="Bill of lading or job number"><input maxLength={1000} autoComplete="off" value={ship.document} onChange={e => setShip({ ...ship, document: e.target.value })} /></Field>
+      <div className="form-grid"><Field label="Shipper (customer)"><input maxLength={1000} autoComplete="off" value={ship.shipper} onChange={e => setShip({ ...ship, shipper: e.target.value })} /></Field><Field label="Commodity"><input maxLength={1000} autoComplete="off" value={ship.commodity} onChange={e => setShip({ ...ship, commodity: e.target.value })} /></Field></div>
+      <p className="subtle">A log needs the shipping document number, or the shipper and what you're hauling.</p></fieldset>}
     {act === 'riding' && <p className="subtle">Riding in the passenger seat while your co-driver drives is logged as On duty.</p>}
     {act === 'fuel' && <p className="subtle">Fueling is On duty under DOT rules. Use Quick break for a stop where you are off work.</p>}
     {error && <p className="alert" role="alert">{error}</p>}
@@ -79,7 +92,7 @@ function Clocks({ entries, now, onClock }: { entries: Entry[]; now: number; onCl
   </div>;
 }
 
-export function LdPage({ log, now, busy, loaded, onStep, onEdit, onFill, onEstimate, onClear }: { onClear: (day: string) => Promise<void>; log: Log; now: number; busy: boolean; loaded: boolean; onStep: (act: Act, at: number, place: string, miles: number | null) => Promise<void>; onEdit: (e: Entry) => void; onFill: (day: string) => void; onEstimate: () => void }) {
+export function LdPage({ log, now, busy, loaded, onStep, onEdit, onFill, onClear }: { onClear: (day: string) => Promise<void>; log: Log; now: number; busy: boolean; loaded: boolean; onStep: (act: Act, at: number, place: string, miles: number | null, ship?: Shipping) => Promise<void>; onEdit: (e: Entry) => void; onFill: (day: string) => void }) {
   const zone = log.profile.zone, active = log.active;
   const today = dayKey(now, zone), [t0] = bounds(today, zone);
   const all = [...log.entries, ...(active ? [active] : [])];
@@ -102,15 +115,23 @@ export function LdPage({ log, now, busy, loaded, onStep, onEdit, onFill, onEstim
     <div className="ld-actions">
       <button className="secondary" disabled={!loaded} onClick={() => setInspect(true)}><ShieldCheck size={18} /> Inspection view</button>
       <button className="text-button" disabled={!loaded} onClick={() => onFill(today)}><ClipboardList size={16} /> Fill in or fix a day</button>
-      <button className="text-button" disabled={!loaded} onClick={onEstimate}><Calculator size={16} /> Estimate an LD day</button>
     </div>
+    {loaded && <LogDayCount entries={all} day={today} zone={zone} now={now} />}
     <div className="ld-clear"><button className="text-button" disabled={!loaded || busy || !todayCount} onClick={() => setClearing(true)}><Trash2 size={16} /> Clear day</button></div>
     {clearing && <Modal title="Clear today's LD log?" onClose={() => !busy && setClearing(false)}><p>This deletes all {todayCount} {todayCount === 1 ? 'entry' : 'entries'} logged today{active ? `, including what you're recording now (${activities[current!].note.toLowerCase()})` : ''}. The day starts over at Off the clock. It can't be undone.</p>
       <div className="modal-actions"><button className="secondary" onClick={() => setClearing(false)}>Keep entries</button><button className="danger" disabled={busy} onClick={async () => { try { await onClear(today); setClearing(false); } catch { /* the page shows the error */ } }}>Clear day</button></div></Modal>}
     <datalist id="city-list">{cityNames.map(c => <option key={c} value={c} />)}</datalist>
-    {step && <StepDialog act={step} current={current} active={active} zone={zone} suggestions={suggestions} busy={busy} now={now} onClose={() => !busy && setStep(null)} onSave={async (at, place, miles) => { await onStep(step, at, place, miles); setStep(null); }} />}
+    {step && <StepDialog act={step} current={current} active={active} zone={zone} suggestions={suggestions} shipping={lastShipping(log.entries, now)} busy={busy} now={now} onClose={() => !busy && setStep(null)} onSave={async (at, place, miles, ship) => { await onStep(step, at, place, miles, ship); setStep(null); }} />}
     {inspect && <InspectionView log={log} now={now} onClose={() => setInspect(false)} />}
   </section>;
+}
+
+/** How many of the last 30 days needed a full log, against the 8 allowed without an ELD. */
+export function LogDayCount({ entries, day, zone, now }: { entries: Entry[]; day: string; zone: string; now: number }) {
+  const n = logDaysIn30(entries, day, zone, now).length, max = SHORT_HAUL.logDaysPer30;
+  return <p className={`log-day-count${n > max ? ' over' : n >= 5 ? ' warn' : ''}`} data-testid="log-day-count">
+    <strong>{n} of {max}</strong> log days used in the last 30. {n > max ? 'Log days past 8 need a registered ELD.' : 'Local days within 150 air-miles that end back at Preston don\'t count.'}
+  </p>;
 }
 
 /** Today and the previous 7 days, the way an officer asks to see them, with the header details. */
@@ -119,20 +140,31 @@ export function InspectionView({ log, now, onClose }: { log: Log; now: number; o
   const all = [...log.entries, ...(log.active ? [log.active] : [])];
   const today = dayKey(now, zone);
   const days = Array.from({ length: 8 }, (_, i) => shiftDay(today, -i));
-  const c = hosClocks(all, now);
+  const c = hosClocks(all, now), sh = shifts(all, now), logDays = logDaysIn30(all, today, zone, now).length;
+  const clock = (t: number, d: string) => new Intl.DateTimeFormat('en-US', { timeZone: zone, hour: 'numeric', minute: '2-digit' }).format(t) + (dayKey(t, zone) < d ? ' (day before)' : dayKey(t, zone) > d ? ' (next day)' : '');
   return <Modal title="Record of duty status" onClose={onClose} wide><div className="inspection">
     <dl className="inspect-head">
       <div><dt>Driver</dt><dd>{p.name || 'Not set'}</dd></div><div><dt>Carrier</dt><dd>{p.carrier}</dd></div>
       <div><dt>Truck</dt><dd>{p.vehicle || 'Not set'}</dd></div><div><dt>Main office & home terminal</dt><dd>{OFFICE_ADDRESS}</dd></div>
-      <div><dt>24-hour period starts</dt><dd>Midnight, {zone.replaceAll('_', ' ')}</dd></div><div><dt>On duty, last 8 days</dt><dd>{hm(70 * H - c.cycle)} of 70h</dd></div>
+      <div><dt>24-hour period starts</dt><dd>Midnight, {zone.replaceAll('_', ' ')}</dd></div><div><dt>On duty, last 8 days</dt><dd>{hm(70 * H - c.cycle)} of 70h</dd></div><div><dt>Log days, last 30</dt><dd>{logDays} of {SHORT_HAUL.logDaysPer30}{logDays > SHORT_HAUL.logDaysPer30 ? ' · ELD required' : ''}</dd></div>
     </dl>
     <div className="modal-actions no-print"><button className="secondary" onClick={() => window.print()}><Printer size={18} /> Print / PDF</button></div>
     {days.map(d => {
       const [s, e] = bounds(d, zone);
       const miles = all.filter(x => x.status === 'Driving' && x.start >= s && x.start < e).reduce((n, x) => n + (x.miles ?? 0), 0);
-      const any = all.some(x => x.start < e && (x.end ?? now) > s);
-      return <div key={d} className="inspect-day"><h3>{dayLabel(d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}<span>{any ? `${miles.toFixed(1)} mi driving` : 'Off duty all day'}</span></h3>
-        <HosChart entries={all} day={d} zone={zone} now={now} /></div>;
+      const k = classifyDay(all, d, zone, now, sh);
+      const touching = all.filter(x => x.start < e && (x.end ?? now) > s);
+      const ship = [...new Set(touching.filter(x => x.document || x.shipper || x.commodity).map(x => [x.document && `B/L or job ${x.document}`, x.shipper, x.commodity].filter(Boolean).join(' · ')))];
+      return <div key={d} className={`inspect-day ${k.kind}`} data-kind={k.kind}><h3>{dayLabel(d, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}<span>{touching.length ? `${miles.toFixed(1)} mi driving` : 'Off duty all day'}</span></h3>
+        {k.kind === 'short-haul' ? <div className="time-record">
+          <p><strong>Short-haul day · time record</strong> <small>49 CFR 395.1(e)</small></p>
+          <dl><div><dt>Reported for duty</dt><dd>{clock(k.reported!, d)}</dd></div><div><dt>Released from duty</dt><dd>{clock(k.released!, d)}</dd></div><div><dt>Total on duty</dt><dd>{hm(k.onDuty)}</dd></div></dl>
+          <p className="subtle">Within 150 air-miles of Preston and released there within the short-haul hours, so no log is required for this day.</p>
+        </div> : <>
+          <HosChart entries={all} day={d} zone={zone} now={now} />
+          {k.kind === 'log' && <p className="log-reason">Log day: {k.reasons.join('; ')}.</p>}
+          {k.kind === 'log' && <p className="shipping-line">{ship.length ? `Shipping: ${ship.join(' | ')}` : 'Shipping document: not entered'}</p>}
+        </>}</div>;
     })}
     <p className="signature">I certify these entries are true and correct. Driver’s signature: ____________________________</p>
   </div></Modal>;

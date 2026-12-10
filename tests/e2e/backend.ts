@@ -7,7 +7,7 @@ import { test as base, expect, type Page } from '@playwright/test';
 export const PRESTON = 'Preston office – 8126 304th Ave SE, Preston, WA 98050';
 export type Row = {
   id: string; status: string; start_at: string; end_at: string | null; from_place: string; to_place: string; miles: number | null;
-  note: string; partial: boolean; source: string; last_point: null; document: null; shipper: null; commodity: null;
+  note: string; partial: boolean; source: string; last_point: null; document: string | null; shipper: string | null; commodity: string | null;
 };
 type Profile = { name: string; carrier: string; terminal: string; office: string; vehicle: string; co_driver: string; zone: string };
 
