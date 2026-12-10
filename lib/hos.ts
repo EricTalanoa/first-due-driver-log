@@ -188,14 +188,15 @@ export type Clocks = { drive: number; window: number; breakDue: number; cycle: n
 
 /**
  * Time left under each limit right now: 11 hours driving and a 14-hour window after 10 hours off,
- * a 30-minute break after 8 hours of driving, and 70 hours on duty in 8 days (reset by 34 hours off).
+ * a 30-minute break after 8 hours of driving, and 70 hours on duty in 8 days, or 60 in 7 (reset by 34 hours off).
  * Time with no entry counts as off duty.
  */
-export function hosClocks(entries: Entry[], now: number): Clocks {
+export function hosClocks(entries: Entry[], now: number, cycleRule: '70/8' | '60/7' = '70/8'): Clocks {
+  const [limit, days] = cycleRule === '60/7' ? [60, 7] : [70, 8];
   const recent = entries.filter(e => e.start < now && (e.end ?? now) > now - 10 * 24 * H).map(e => ({ ...e, end: e.end ?? now })).sort((a, b) => a.start - b.start);
   const work = recent.filter(e => e.status === 'Driving' || e.status === 'On duty');
   // Walk the work in order; a long enough gap starts a new shift (10 h) or a new 8-day cycle (34 h).
-  let shiftStart: number | null = null, cycleStart = now - 8 * 24 * H, lastEnd = -Infinity;
+  let shiftStart: number | null = null, cycleStart = now - days * 24 * H, lastEnd = -Infinity;
   for (const w of work) {
     const gap = w.start - lastEnd;
     if (gap >= 10 * H) shiftStart = w.start;
@@ -220,6 +221,6 @@ export function hosClocks(entries: Entry[], now: number): Clocks {
     drive: 11 * H - driving,
     window: shiftStart === null ? 14 * H : 14 * H - (now - shiftStart),
     breakDue: 8 * H - sinceBreak,
-    cycle: 70 * H - cycle,
+    cycle: limit * H - cycle,
   };
 }

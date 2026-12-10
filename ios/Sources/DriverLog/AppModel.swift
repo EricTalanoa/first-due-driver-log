@@ -23,6 +23,10 @@ final class AppModel: ObservableObject {
     /// Tutorial: the swipe cards, then one tooltip at a time.
     @Published var tutorialCards = false
     @Published var tutorialTip: TutorialTip?
+    /// The 8-log-days-in-30 warning, shown after a day that needed a full log.
+    @Published var eld: EldWarning?
+    /// The daily signatures; nil when the database doesn't have them yet (signing is then hidden).
+    @Published private(set) var certs: [Certification]?
     private var tutorialChecked = false
 
     let backend: Backend
@@ -63,6 +67,7 @@ final class AppModel: ObservableObject {
         do {
             let next = try await backend.load()
             log = next
+            certs = try? await backend.loadCertifications()
             loaded = true
             if day.isEmpty { day = clock.dayKey(Date()) }
             await offerTutorial()
@@ -165,7 +170,7 @@ final class AppModel: ObservableObject {
     /// GPS tracking is shelved (it is in the git history before this change). Each LD step closes what the
     /// driver was doing at `at` and starts the next activity. Returns the ended drive if it still needs miles.
     @discardableResult
-    func take(_ step: Step, at: Date, place: String, miles: Double?) async throws -> Entry? {
+    func take(_ step: Step, at: Date, place: String, miles: Double?, shipping: Shipping? = nil) async throws -> Entry? {
         var next = log
         var ended: Entry?
         if var a = log.active {
@@ -181,13 +186,77 @@ final class AppModel: ObservableObject {
             ended = a
         }
         if case .act(let act) = step {
-            next.active = Entry(status: act.status, start: at, from: place, note: act.note + (act == .pretrip ? Places.ldMark : ""))
+            var started = Entry(status: act.status, start: at, from: place, note: act.note + (act == .pretrip ? Places.ldMark : ""))
+            if let shipping {
+                let t = { (s: String) -> String? in let v = s.trimmingCharacters(in: .whitespaces); return v.isEmpty ? nil : v }
+                started.document = t(shipping.document)
+                started.shipper = t(shipping.shipper)
+                started.commodity = t(shipping.commodity)
+            }
+            next.active = started
         } else {
             next.active = nil
         }
         try await save(next, message: step == .clockOut ? "Clocked out" : "Saved")
         day = clock.dayKey(at)
+        if step == .clockOut { checkEld(clock.dayKey(at)) }
         return ended?.status == .driving && ended?.miles == nil ? ended : nil
+    }
+
+    // MARK: Daily signature
+
+    func signature(on day: String) -> SignatureState? {
+        certs.map { signatureState($0, entries: log.entries, active: log.active, day: day, clock: clock) }
+    }
+
+    /// Signs a day with the certification, the driver's name and that day's truck. `reason` when it changed after signing.
+    func sign(day: String, name: String, vehicle: String, reason: String?) async throws {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { throw LogError("Enter your full name to sign.") }
+        if case .changed? = signature(on: day), (reason ?? "").trimmingCharacters(in: .whitespaces).isEmpty {
+            throw LogError("Say what changed since you signed.")
+        }
+        guard !busy else { throw LogError("Please wait for the current save.") }
+        busy = true
+        defer { busy = false }
+        do {
+            let c = try await backend.sign(day: day, driverName: n, vehicle: vehicle.trimmingCharacters(in: .whitespaces),
+                                           fingerprint: fingerprint(log.entries, day: day, clock: clock), reason: reason?.trimmingCharacters(in: .whitespaces))
+            certs = (certs ?? []) + [c]
+            show("Signed \(Clock.label(day, "EEE, MMM d"))")
+        } catch {
+            if !isCancellation(error) { self.error = error.localizedDescription }
+            throw error
+        }
+    }
+
+    // MARK: Short-haul and the 8-in-30 limit
+
+    /// After a day that needed a full log, warns when the driver is getting close to 8 log days in 30 (the ELD limit).
+    func checkEld(_ day: String) {
+        let t = Date()
+        guard classifyDay(log.all, day: day, clock: clock, now: t).kind == .log else { return }
+        guard let w = eldWarning(logDaysIn30(log.all, day: clock.dayKey(t), clock: clock, now: t).count) else { return }
+        // Shown from the root view, so wait for the sheet that saved the day to close first.
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            self.eld = w
+        }
+    }
+
+    /// Whether a planned day would be short-haul, next to the rest of the log (minus the date's entries it replaces).
+    func classify(_ entries: [Entry], date: String, replace: Bool) -> DayKind {
+        let drop = Set(replace ? self.entries(startingOn: date).map(\.id) : [])
+        return classifyDay(log.all.filter { !drop.contains($0.id) } + entries, day: date, clock: clock, now: Date())
+    }
+
+    /// The shipping details from the last LD clock-in in the past few days, so a trip's later mornings start filled in.
+    func lastShipping(before: Date) -> Shipping {
+        let prev = log.entries.filter { e in
+            e.start < before && e.start > before.addingTimeInterval(-4 * 86_400) && e.note.contains(Places.ldMark)
+                && (e.document != nil || e.shipper != nil || e.commodity != nil)
+        }.max { $0.start < $1.start }
+        return Shipping(document: prev?.document ?? "", shipper: prev?.shipper ?? "", commodity: prev?.commodity ?? "Household goods")
     }
 
     // MARK: Days and entries
@@ -238,6 +307,7 @@ final class AppModel: ObservableObject {
         next.entries = keep + entries
         try await save(next, message: "\(old.isEmpty ? "Added" : "Updated") \(Clock.label(date, "EEE, MMM d")) · \(entries.count) entries")
         day = date
+        checkEld(date)
     }
 
     func saveProfile(_ p: Profile) async throws {
@@ -246,6 +316,13 @@ final class AppModel: ObservableObject {
         try await save(next, message: "Details saved")
     }
 }
+/// Shipping details for the log (49 CFR 395.8(d)): bill of lading or job number, or shipper and commodity.
+struct Shipping: Equatable {
+    var document = ""
+    var shipper = ""
+    var commodity = "Household goods"
+}
+
 /// True for errors that only mean "this request was interrupted", however a library wraps them.
 func isCancellation(_ error: Error) -> Bool {
     if error is CancellationError { return true }

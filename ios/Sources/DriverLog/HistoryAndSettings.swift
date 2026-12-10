@@ -128,6 +128,10 @@ struct SettingsView: View {
                     Picker("Time zone", selection: $p.zone) {
                         ForEach(Profile.zones, id: \.self) { Text($0.replacingOccurrences(of: "_", with: " ")).tag($0) }
                     }
+                    Picker("Weekly limit", selection: Binding(get: { p.cycle ?? "70/8" }, set: { p.cycle = $0 })) {
+                        Text("70 hours in 8 days").tag("70/8")
+                        Text("60 hours in 7 days").tag("60/7")
+                    }
                 }
                 if !error.isEmpty { Section { Text(error).foregroundStyle(.red) } }
                 Section("Your data") {

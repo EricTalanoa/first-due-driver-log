@@ -30,6 +30,8 @@ public struct ProfileRow: Codable, Equatable, Sendable {
     public var vehicle: String
     public var co_driver: String
     public var zone: String
+    /// Only once the database has the column (migration 20261210).
+    public var cycle: String?
 }
 
 public enum ISO {
@@ -71,7 +73,7 @@ public extension Entry {
 
 public extension Profile {
     init(row r: ProfileRow) {
-        self.init(name: r.name, carrier: r.carrier, terminal: r.terminal, office: r.office, vehicle: r.vehicle, coDriver: r.co_driver, zone: r.zone)
+        self.init(name: r.name, carrier: r.carrier, terminal: r.terminal, office: r.office, vehicle: r.vehicle, coDriver: r.co_driver, zone: r.zone, cycle: r.cycle)
     }
 }
 

@@ -7,7 +7,7 @@ import { test as base, expect, type Page } from '@playwright/test';
 export const PRESTON = 'Preston office – 8126 304th Ave SE, Preston, WA 98050';
 export type Row = {
   id: string; status: string; start_at: string; end_at: string | null; from_place: string; to_place: string; miles: number | null;
-  note: string; partial: boolean; source: string; last_point: null; document: null; shipper: null; commodity: null;
+  note: string; partial: boolean; source: string; last_point: null; document: string | null; shipper: string | null; commodity: string | null;
 };
 type Profile = { name: string; carrier: string; terminal: string; office: string; vehicle: string; co_driver: string; zone: string };
 
@@ -23,6 +23,8 @@ export class Backend {
   rows: Row[] = [];
   profile: Profile = { name: 'Sam Driver', carrier: 'First Due Movers', terminal: '8126 304th Ave SE, Preston, WA', office: '8126 304th Ave SE, Preston, WA', vehicle: '12', co_driver: '', zone: 'America/Los_Angeles' };
   saves: { upserts: Row[]; deletes: string[] }[] = [];
+  /** Signatures, as the certifications table returns them; null when the table isn't in the database yet. */
+  certs: { day: string; signed_at: string; driver_name: string; vehicle: string; fingerprint: string; reason: string | null }[] | null = [];
   failNext = false;
   rejected = 0;
 
@@ -41,6 +43,16 @@ export class Backend {
     await page.route(/supabase\.co/, async route => {
       const req = route.request(), url = req.url();
       if (url.includes('/rest/v1/profiles')) return route.fulfill({ json: this.profile });
+      if (url.includes('/rest/v1/certifications')) {
+        if (!this.certs) return route.fulfill({ status: 404, json: { code: 'PGRST205', message: "Could not find the table 'public.certifications' in the schema cache" } });
+        if (req.method() === 'POST') {
+          const body = JSON.parse(req.postData() ?? '{}');
+          const saved = { day: body.day, signed_at: new Date().toISOString(), driver_name: body.driver_name, vehicle: body.vehicle ?? '', fingerprint: body.fingerprint, reason: body.reason ?? null };
+          this.certs.push(saved);
+          return route.fulfill({ status: 201, json: saved });
+        }
+        return route.fulfill({ json: this.certs });
+      }
       if (url.includes('/rest/v1/entries')) return route.fulfill({ json: [...this.rows].sort((a, b) => a.start_at.localeCompare(b.start_at)) });
       if (url.includes('/rpc/save_log')) {
         if (this.failNext) { this.failNext = false; return route.fulfill({ status: 503, json: { message: 'Failed to fetch' } }); }

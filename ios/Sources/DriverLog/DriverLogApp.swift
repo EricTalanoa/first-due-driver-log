@@ -70,6 +70,11 @@ struct RootView: View {
             }
         }
         .animation(.easeOut(duration: 0.2), value: model.toast)
+        .alert(model.eld?.title ?? "", isPresented: Binding(get: { model.eld != nil }, set: { if !$0 { model.eld = nil } })) {
+            Button("OK") { model.eld = nil }
+        } message: {
+            Text((model.eld?.text ?? "") + "\n\nLocal days within 150 air-miles that end back at Preston don't count.")
+        }
         .onAppear {
             if LaunchOptions.screen == "history" { model.tab = .history }
             if ["ld", "inspect", "step"].contains(LaunchOptions.screen ?? "") { model.tab = .ld }

@@ -2,7 +2,8 @@ export const statuses = ['Off duty', 'Sleeper berth', 'Driving', 'On duty'] as c
 export type Status = typeof statuses[number];
 export type Point = { lat: number; lon: number; time: number };
 export type Entry = { id: string; status: Status; start: number; end: number | null; from: string; to: string; miles: number | null; note: string; partial: boolean; source: 'manual' | 'gps'; lastPoint?: Point; document?: string; shipper?: string; commodity?: string };
-export type Profile = { name: string; carrier: string; terminal: string; office: string; vehicle: string; coDriver: string; zone: string };
+/** cycle: the weekly limit, 70 hours in 8 days (trucks run every day, the default) or 60 in 7. */
+export type Profile = { name: string; carrier: string; terminal: string; office: string; vehicle: string; coDriver: string; zone: string; cycle?: '70/8' | '60/7' };
 export type Log = { entries: Entry[]; active: Entry | null; profile: Profile };
 /** First Due's office: the main office and home terminal on every log. Not editable. */
 export const OFFICE_ADDRESS = '8126 304th Ave SE, Preston, WA 98050';
@@ -18,6 +19,7 @@ export function overlaps(a: Entry,b: Entry) { return a.start<(b.end??Infinity)&&
 export function validateLog(x: unknown): asserts x is Log {
  const s=x as Log; if(!s||!s.profile||!Array.isArray(s.entries)||s.entries.length>10000) throw new Error('Invalid log.');
  for(const k of ['name','carrier','terminal','office','vehicle','coDriver','zone'] as const) if(typeof s.profile[k]!=='string'||s.profile[k].length>500) throw new Error('Invalid driver details.');
+ if(s.profile.cycle!==undefined&&s.profile.cycle!=='70/8'&&s.profile.cycle!=='60/7') throw new Error('Invalid weekly limit.');
  try{new Intl.DateTimeFormat('en',{timeZone:s.profile.zone}).format();}catch{throw new Error('Invalid timezone.');}
  const rows=[...s.entries,...(s.active?[s.active]:[])]; const ids=new Set<string>();
  for(const e of rows){

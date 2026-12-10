@@ -137,3 +137,31 @@ dialog.wide{width:900px}
 .place-options button[aria-pressed=true]{background:#b52127;border-color:#b52127;color:#fff}
 .ld-clear{margin-top:14px;padding-top:12px;border-top:1px solid #eceef1}
 .job-adds{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 22px}
+/* Compliance: short-haul or log day, the 8-in-30 count, shipping details, the ELD warning */
+.day-kind{font-size:14px;line-height:1.5;padding:10px 12px;border-radius:8px;margin-top:12px;border:1px solid}
+.day-kind strong{margin-right:6px}
+.day-kind.short-haul{background:#eef6f1;border-color:#b9d6c4;color:#2f5a40}
+.day-kind.log{background:#fff8e7;border-color:#ead39d;color:#75500a}
+.log-day-count{font-size:14px;color:#50565f;margin-top:14px}
+.log-day-count.warn{color:#75500a}.log-day-count.over{color:#9c2027;font-weight:600}
+.shipping{border:1px solid #dce0e5;border-radius:10px;padding:4px 14px 12px;margin:16px 0}
+.shipping legend{font-size:14px;font-weight:700;padding:0 6px}.shipping legend small{font-weight:400;color:#68717b}
+.shipping .field{margin:10px 0}
+.time-record{border:1px solid #d7dce3;border-radius:8px;padding:12px 14px;margin-top:6px}
+.time-record p{font-size:14px}.time-record small{color:#68717b;margin-left:4px}
+.time-record dl{display:flex;flex-wrap:wrap;gap:8px 28px;margin:10px 0}
+.time-record dt{font-size:12px;color:#68717b}.time-record dd{margin:0;font-size:16px;font-weight:600}
+.log-reason,.shipping-line{font-size:13px;color:#50565f;margin-top:6px}
+.eld-warning p{font-size:15px;line-height:1.6;margin-bottom:10px}
+.eld-warning.over p:first-child{color:#9c2027;font-weight:600}
+.short-haul-warning strong{display:block;margin-bottom:4px}
+@media print{.day-kind,.time-record{break-inside:avoid}}
+/* Daily signature */
+.signature-bar{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;font-size:14px;padding:10px 12px;border-radius:8px;margin-top:10px;border:1px solid #d7dce3}
+.signature-bar span{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap}
+.signature-bar.signed{background:#eef6f1;border-color:#b9d6c4;color:#2f5a40}
+.signature-bar.changed{background:#fff0ed;border-color:#e2a99f;color:#8a2d21}
+.signature-bar.unsigned{background:#f6f7f9}
+.signature-line{font-size:13px;margin-top:6px;color:#50565f}
+.signature-line.signed{color:#2f5a40;font-weight:600}.signature-line.changed{color:#8a2d21;font-weight:600}
+.certify-text{font-size:17px;margin:14px 0 4px}

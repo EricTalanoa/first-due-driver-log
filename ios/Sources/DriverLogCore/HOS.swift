@@ -313,15 +313,16 @@ public struct HosClocks: Equatable, Sendable {
     public let shiftStart: Date?
 
     /// Time left under each limit right now: 11 hours driving and a 14-hour window after 10 hours off,
-    /// a 30-minute break after 8 hours of driving, and 70 hours on duty in 8 days (reset by 34 hours off).
+    /// a 30-minute break after 8 hours of driving, and 70 hours on duty in 8 days, or 60 in 7 (reset by 34 hours off).
     /// Time with no entry counts as off duty.
-    public init(entries: [Entry], now: Date) {
+    public init(entries: [Entry], now: Date, sixtySeven: Bool = false) {
         let h: TimeInterval = 3600
+        let (limit, days): (Double, Double) = sixtySeven ? (60, 7) : (70, 8)
         let recent = entries.filter { $0.start < now && ($0.end ?? now) > now.addingTimeInterval(-10 * 24 * h) }
             .map { e -> Entry in var e = e; e.end = e.end ?? now; return e }
             .sorted { $0.start < $1.start }
         let work = recent.filter(\.isWork)
-        var shift: Date?, cycleStart = now.addingTimeInterval(-8 * 24 * h), lastEnd = Date.distantPast
+        var shift: Date?, cycleStart = now.addingTimeInterval(-days * 24 * h), lastEnd = Date.distantPast
         for w in work {
             let gap = w.start.timeIntervalSince(lastEnd)
             if gap >= 10 * h { shift = w.start }
@@ -342,6 +343,6 @@ public struct HosClocks: Equatable, Sendable {
         drive = 11 * h - driving
         window = shift.map { 14 * h - now.timeIntervalSince($0) } ?? 14 * h
         breakDue = 8 * h - sinceBreak
-        cycle = 70 * h - work.reduce(0) { $0 + inRange($1, from: cycleStart) }
+        cycle = limit * h - work.reduce(0) { $0 + inRange($1, from: cycleStart) }
     }
 }

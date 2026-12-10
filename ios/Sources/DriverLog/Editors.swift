@@ -105,6 +105,13 @@ struct SimpleDayEditor: View {
                     case nil:
                         EmptyView()
                     }
+                    if case .success(let plan) = attempt {
+                        let k = model.classify(plan.entries, date: v.date, replace: replace && !others.isEmpty)
+                        if k.kind == .log {
+                            Note(text: "This day needs a full log, not just a time record. \(k.reasons.joined(separator: "; ")). A Simple day only estimates drive times, so log this day as it happens on the LD tab, or with Fill in a day using your real times.")
+                                .accessibilityIdentifier("short-haul-warning")
+                        }
+                    }
                     if !others.isEmpty {
                         Toggle(isOn: $replace) {
                             Text("Replace the \(others.count) \(others.count == 1 ? "entry" : "entries") already logged on this date").font(.subheadline)

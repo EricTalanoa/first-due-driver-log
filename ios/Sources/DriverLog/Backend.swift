@@ -16,6 +16,10 @@ protocol Backend: AnyObject {
     func signOut() async
     func load() async throws -> Log
     func save(_ change: LogChange) async throws
+    /// The driver's daily signatures, or nil when the database doesn't have them yet (signing is then hidden).
+    func loadCertifications() async throws -> [Certification]?
+    /// Signs a day. The server sets the time and the driver.
+    func sign(day: String, driverName: String, vehicle: String, fingerprint: String, reason: String?) async throws -> Certification
     func deleteAccount() async throws
     func handle(_ url: URL)
     /// Whether this account has seen the first-launch tutorial (kept with the account, on every phone).
@@ -87,7 +91,8 @@ final class SupabaseBackend: Backend {
 
     func load() async throws -> Log {
         do {
-            let profiles: [ProfileRow] = try await client.from("profiles").select("name,carrier,terminal,office,vehicle,co_driver,zone").execute().value
+            // Every column, so the weekly limit loads once the database has it and nothing breaks before.
+            let profiles: [ProfileRow] = try await client.from("profiles").select("*").execute().value
             var rows: [EntryRow] = []
             // Supabase returns at most 1000 rows per request, so page through.
             var from = 0
@@ -114,6 +119,35 @@ final class SupabaseBackend: Backend {
         do {
             try await client.rpc("save_log", params: SaveParams(upserts: change.upserts, deletes: change.deletes, profile: change.profile)).execute()
         } catch { throw friendly(error) }
+    }
+
+    private static let certColumns = "day,signed_at,driver_name,vehicle,fingerprint,reason"
+
+    func loadCertifications() async throws -> [Certification]? {
+        do {
+            let rows: [CertificationRow] = try await client.from("certifications").select(Self.certColumns).order("signed_at").execute().value
+            return rows.compactMap(\.certification)
+        } catch let e as PostgrestError where e.code == "PGRST205" || e.code == "42P01" {
+            return nil
+        } catch { throw friendly(error) }
+    }
+
+    private struct SignParams: Encodable, Sendable {
+        let day: String
+        let driver_name: String
+        let vehicle: String
+        let fingerprint: String
+        let reason: String?
+    }
+
+    func sign(day: String, driverName: String, vehicle: String, fingerprint: String, reason: String?) async throws -> Certification {
+        do {
+            let row: CertificationRow = try await client.from("certifications")
+                .insert(SignParams(day: day, driver_name: driverName, vehicle: vehicle, fingerprint: fingerprint, reason: reason))
+                .select(Self.certColumns).single().execute().value
+            guard let c = row.certification else { throw LogError("The signature was saved but couldn't be read back. Pull to refresh.") }
+            return c
+        } catch let e as LogError { throw e } catch { throw friendly(error) }
     }
 
     func deleteAccount() async throws {
@@ -206,6 +240,13 @@ final class DemoBackend: Backend {
     func signOut() async {}
     func load() async throws -> Log { log }
     func save(_ change: LogChange) async throws {}
+    private var certs: [Certification] = []
+    func loadCertifications() async throws -> [Certification]? { certs }
+    func sign(day: String, driverName: String, vehicle: String, fingerprint: String, reason: String?) async throws -> Certification {
+        let c = Certification(day: day, signedAt: Date(), driverName: driverName, vehicle: vehicle, fingerprint: fingerprint, reason: reason)
+        certs.append(c)
+        return c
+    }
     func deleteAccount() async throws {}
     func handle(_ url: URL) {}
 }
